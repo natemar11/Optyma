@@ -1,19 +1,200 @@
 import pulp as pl
+import uuid
 import time
-from typing import Dict, Any, Optional, List
+from typing import Dict, Any, List, Optional
+
+# Import your core base classes (assuming you kept your AbstractAdapter)
 from ..core.base import AbstractAdapter
-from ..core.types import OptymaResult, SolverStatus, VariableInfo
+from ..core.types import OptymaResult, SolverStatus
+
+# Import the NEW Pydantic IR schema
+from ..core.ir import (
+    OptymaModel, 
+    Variable, 
+    Constraint, 
+    Objective,
+    LinearExpression, 
+    LinearTerm, 
+    VarType, 
+    Sense, 
+    ConstraintSense, 
+    SourceInfo
+)
 
 class PulpAdapter(AbstractAdapter):
     def __init__(self, model: pl.LpProblem):
         self.model = model
+        # Store relaxed constraints for the IIS debugger later
         self._relaxed_constraints: Dict[str, pl.LpConstraint] = {}
+        
+        # Cache for ID mapping: PuLP Name -> UUID
+        self._id_map: Dict[str, str] = {}
+
+    def get_ir(self) -> OptymaModel:
+        """
+        Converts the raw PuLP model into the Optyma Internal Representation.
+        This is the method the Linter will call.
+        """
+        # 1. Extract Variables
+        ir_vars = self._extract_variables()
+        
+        # 2. Extract Constraints
+        ir_cons = self._extract_constraints(ir_vars)
+        
+        # 3. Extract Objective
+        ir_obj = self._extract_objective(ir_vars)
+
+        return OptymaModel(
+            name=self.model.name,
+            variables=ir_vars,
+            constraints=ir_cons,
+            objective=ir_obj,
+            stats={
+                "solver_library": "pulp",
+                "original_sense": self.model.sense
+            }
+        )
+
+    def _extract_variables(self) -> Dict[str, Variable]:
+        ir_vars = {}
+        
+        # PuLP variables can be accessed via model.variables()
+        for v in self.model.variables():
+            # Generate a stable UUID for this run
+            v_id = str(uuid.uuid4())
+            self._id_map[v.name] = v_id
+            
+            # Check for Source Info (from our Monkey Patch)
+            source_info = getattr(v, "_optyma_source", None)
+            ir_source = SourceInfo(**source_info) if source_info else None
+
+            # Map Types
+            v_type = VarType.CONTINUOUS
+            if v.cat == pl.LpInteger:
+                v_type = VarType.INTEGER
+            elif v.cat == pl.LpBinary:
+                v_type = VarType.BINARY
+
+            # Map Bounds (handle None as inf)
+            lb = float("-inf") if v.lowBound is None else float(v.lowBound)
+            ub = float("inf") if v.upBound is None else float(v.upBound)
+
+            # Create IR Object
+            ir_v = Variable(
+                id=v_id,
+                name=v.name,
+                # For PuLP, group_name is just the name usually, 
+                # unless we parse underscores later.
+                group_name=v.name, 
+                var_type=v_type,
+                lb=lb,
+                ub=ub,
+                source=ir_source
+            )
+            ir_vars[v.name] = ir_v
+            
+        return ir_vars
+
+    def _extract_constraints(self, ir_vars: Dict[str, Variable]) -> Dict[str, Constraint]:
+        ir_cons = {}
+        
+        # Iterate over {name: LpConstraint}
+        for name, c in self.model.constraints.items():
+            
+            # 1. Build Body (Linear Expression)
+            terms = []
+            for var, coeff in c.items():
+                if var.name in ir_vars:
+                    terms.append(LinearTerm(
+                        variable_id=ir_vars[var.name].id,
+                        coefficient=float(coeff)
+                    ))
+            
+            # 2. Map Sense
+            # PuLP senses: -1 (LE), 0 (EQ), 1 (GE)
+            sense = ConstraintSense.EQ
+            if c.sense == -1: 
+                sense = ConstraintSense.LE
+            elif c.sense == 1: 
+                sense = ConstraintSense.GE
+
+            # 3. Handle RHS
+            # PuLP stores constraints as "Expression + constant op 0"
+            # So "3x <= 10" is stored as "3x - 10 <= 0"
+            # We want to convert back to "Body op RHS", so RHS = -constant
+            rhs = -float(c.constant) if c.constant is not None else 0.0
+
+            # 4. Source Info (if we patch LpConstraint later)
+            source_info = getattr(c, "_optyma_source", None)
+            ir_source = SourceInfo(**source_info) if source_info else None
+
+            ir_c = Constraint(
+                id=str(uuid.uuid4()),
+                name=name,
+                body=LinearExpression(terms=terms, offset=0.0),
+                sense=sense,
+                rhs=rhs,
+                source=ir_source
+            )
+            ir_cons[name] = ir_c
+            
+        return ir_cons
+
+    def _extract_objective(self, ir_vars: Dict[str, Variable]) -> Optional[Objective]:
+        if self.model.objective is None:
+            return None
+
+        # PuLP Objective is just an LpAffineExpression
+        obj_expr = self.model.objective
+        
+        terms = []
+        for var, coeff in obj_expr.items():
+            if var.name in ir_vars:
+                terms.append(LinearTerm(
+                    variable_id=ir_vars[var.name].id,
+                    coefficient=float(coeff)
+                ))
+        
+        # PuLP Sense: 1 (Min), -1 (Max)
+        sense = Sense.MIN
+        if self.model.sense == -1:
+            sense = Sense.MAX
+
+        return Objective(
+            expression=LinearExpression(
+                terms=terms, 
+                offset=float(obj_expr.constant) if obj_expr.constant else 0.0
+            ),
+            sense=sense
+        )
+
+    # --- DEBUGGING / IIS UTILITIES (Preserved from your code) ---
+
+    def relax_constraint(self, name: str) -> None:
+        """
+        Temporarily removes a constraint from the model. 
+        Used by the IIS Deletion Filter.
+        """
+        if name in self.model.constraints:
+            self._relaxed_constraints[name] = self.model.constraints[name]
+            del self.model.constraints[name]
+
+    def restore_constraint(self, name: str) -> None:
+        """
+        Restores a previously relaxed constraint.
+        """
+        if name in self._relaxed_constraints:
+            self.model.constraints[name] = self._relaxed_constraints[name]
+            del self._relaxed_constraints[name]
 
     def solve(self) -> OptymaResult:
+        """
+        Runs the solver (CBC default). 
+        Useful for the 'Debug' command, not needed for 'Check'.
+        """
         start_time = time.time()
-
-        #Run native pulp solve
-        #Solver and messaging options to be updated later - can be params in CLI method
+        
+        # Suppress output for clean CLI experience
         status_code = self.model.solve(pl.PULP_CBC_CMD(msg=False))
         duration = time.time() - start_time
 
@@ -30,55 +211,9 @@ class PulpAdapter(AbstractAdapter):
         if final_status in [SolverStatus.OPTIMAL, SolverStatus.FEASIBLE]:
             obj_val = pl.value(self.model.objective)
 
-        #Solver name is a placeholder - will allow all solvers compatible with pulp
         return OptymaResult(
             status=final_status,
             obj_value=obj_val,
             solve_time=duration,
-            solver_name = "PuLP-CBC"
+            solver_name="PuLP-CBC"
         )
-    
-    def get_constraints(self) -> Dict[str, pl.LpConstraint]:
-        return self.model.constraints
-
-    def relax_constraint(self, name: str) -> None:
-        #No deactivate method from pulp, so need to investigate this further
-        if name in self.model.constraints:
-            self._relaxed_constraints[name] = self.model.constraints[name]
-            del self.model.constraints[name]
-
-    def restore_constraint(self, name: str) -> None:
-        if name in self._relaxed_constraints:
-            self.model.constraints[name] = self._relaxed_constraints[name]
-            del self._relaxed_constraints[name]
-
-    def get_model_name(self) -> str:
-        return self.model.name
-
-    def get_constraint_coeffs(self, name: str) -> Dict[str, float]:
-        """
-        Extract all coefficients from a PuLP constraint
-        """
-        if name not in self.model.constraints:
-            return {}
-
-        constraint = self.model.constraints[name]
-        return {var.name: coeff for var, coeff in constraint.items()}
-
-    def get_variables(self) -> List[VariableInfo]:
-        """ 
-        Extract all vars and their bounds from PuLP
-        """
-        vars = []
-        for var in self.model.variables():
-            lb = float('inf') if var.lowBound is None else var.lowBound
-            ub = float('inf') if var.upBound is None else var.upBound
-
-            vars.append(
-                VariableInfo(
-                    name=var.name,
-                    low_bound = lb,
-                    up_bound = ub
-                )
-            )
-        return vars

@@ -2,11 +2,9 @@ from abc import ABC, abstractmethod
 from typing import Dict, Any, List
 from .types import OptymaResult, VariableInfo
 
-#All methods use a pass currently - to be updated later
-
 class AbstractAdapter(ABC):
     """
-    The universal solver interface from which all solver must inherit
+    The universal solver interface from which all solvers must inherit
     """
 
     @abstractmethod
@@ -20,7 +18,7 @@ class AbstractAdapter(ABC):
         pass
 
     @abstractmethod
-    def relax_constraint(self, name:str) -> None:
+    def relax_constraint(self, name: str) -> None:
         """
         Temporarily relax (disable) a constraint
         Used by conflict hunter to isolate infeasibility
@@ -45,12 +43,13 @@ class AbstractAdapter(ABC):
     def get_constraint_coeffs(self, name: str) -> Dict[str, float]:
         """ 
         Return the linear coefficients of a specific constraint 
+        Note: Assumes linear constraints. 
         """
         pass
 
     @abstractmethod
     def get_variables(self) -> List[VariableInfo]:
         """
-        Returns a list of variables with their bounds
+        Returns a list of variables with their bounds and types
         """
         pass

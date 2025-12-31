@@ -10,9 +10,9 @@ readme = "README.md"
 requires-python = ">=3.8"
 license = {text = "MIT"}
 authors = [
-    {name = "Your Name", email = "your.email@example.com"},
+    {name = "Nathan Marassa", email = "nathanmarassa@gmail.com"},
 ]
-keywords = ["optimization", "linear-programming", "pulp", "pyomo", "ortools", "debugging", "linting"]
+keywords = ["optimization", "linear-programming", "pulp", "pyomo", "ortools", "debugging", "linting", "operations-research"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Developers",
@@ -30,6 +30,8 @@ classifiers = [
 dependencies = [
     "pulp>=2.0",
     "pydantic>=2.0",
+    "typer>=0.9.0",
+    "rich>=13.0.0",
 ]
 
 [project.optional-dependencies]
