@@ -12,7 +12,7 @@ license = {text = "MIT"}
 authors = [
     {name = "Nathan Marassa", email = "nathanmarassa@gmail.com"},
 ]
-keywords = ["optimization", "linear-programming", "pulp", "pyomo", "ortools", "debugging", "linting", "operations-research"]
+keywords = ["optimization", "linear-programming", "pulp", "pyomo", "ortools", "gurobi", "debugging", "linting", "operations-research"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Developers",
@@ -48,8 +48,11 @@ pyomo = [
 ortools = [
     "ortools>=9.0",
 ]
+gurobi = [
+    "gurobipy>=10.0",
+]
 all = [
-    "optyma[dev,pyomo,ortools]",
+    "optyma[dev,pyomo,ortools,gurobi]",
 ]
 
 [project.urls]

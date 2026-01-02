@@ -1,23 +1,24 @@
 import pulp as pl
 import uuid
 import time
+import warnings
 from typing import Dict, Any, List, Optional
 
 # Import your core base classes (assuming you kept your AbstractAdapter)
 from ..core.base import AbstractAdapter
-from ..core.types import OptymaResult, SolverStatus
+from ..core.types import OptymaResult, SolverStatus, VariableInfo, VarType as TypesVarType
 
 # Import the NEW Pydantic IR schema
 from ..core.ir import (
-    OptymaModel, 
-    Variable, 
-    Constraint, 
+    OptymaModel,
+    Variable,
+    Constraint,
     Objective,
-    LinearExpression, 
-    LinearTerm, 
-    VarType, 
-    Sense, 
-    ConstraintSense, 
+    LinearExpression,
+    LinearTerm,
+    VarType,
+    Sense,
+    ConstraintSense,
     SourceInfo
 )
 
@@ -44,11 +45,19 @@ class PulpAdapter(AbstractAdapter):
         # 3. Extract Objective
         ir_obj = self._extract_objective(ir_vars)
 
+        # 4. Build objective coefficients lookup
+        obj_coeffs = {}
+        if self.model.objective is not None:
+            for var, coeff in self.model.objective.items():
+                if var.name in ir_vars:
+                    obj_coeffs[var.name] = float(coeff)
+
         return OptymaModel(
             name=self.model.name,
             variables=ir_vars,
             constraints=ir_cons,
             objective=ir_obj,
+            obj_coeffs=obj_coeffs,
             stats={
                 "solver_library": "pulp",
                 "original_sense": self.model.sense
@@ -69,26 +78,42 @@ class PulpAdapter(AbstractAdapter):
             ir_source = SourceInfo(**source_info) if source_info else None
 
             # Map Types
+            # Note: PuLP binary variables have cat="Integer" but isBinary() returns True
             v_type = VarType.CONTINUOUS
-            if v.cat == pl.LpInteger:
-                v_type = VarType.INTEGER
-            elif v.cat == pl.LpBinary:
+            if v.isBinary():
                 v_type = VarType.BINARY
+            elif v.isInteger():
+                v_type = VarType.INTEGER
 
             # Map Bounds (handle None as inf)
             lb = float("-inf") if v.lowBound is None else float(v.lowBound)
             ub = float("inf") if v.upBound is None else float(v.upBound)
 
+            # Validate bounds
+            if lb > ub:
+                warnings.warn(
+                    f"Variable '{v.name}' has invalid bounds: lb={lb} > ub={ub}. "
+                    f"This may cause solver infeasibility.",
+                    UserWarning
+                )
+
+            # Check for initial value (MIP start)
+            # In PuLP, varValue can be set before solve as a hint
+            initial_val = None
+            if v.varValue is not None:
+                initial_val = float(v.varValue)
+
             # Create IR Object
             ir_v = Variable(
                 id=v_id,
                 name=v.name,
-                # For PuLP, group_name is just the name usually, 
+                # For PuLP, group_name is just the name usually,
                 # unless we parse underscores later.
-                group_name=v.name, 
+                group_name=v.name,
                 var_type=v_type,
                 lb=lb,
                 ub=ub,
+                initial_value=initial_val,
                 source=ir_source
             )
             ir_vars[v.name] = ir_v
@@ -106,9 +131,15 @@ class PulpAdapter(AbstractAdapter):
             for var, coeff in c.items():
                 if var.name in ir_vars:
                     terms.append(LinearTerm(
-                        variable_id=ir_vars[var.name].id,
+                        var_id=ir_vars[var.name].id,
                         coefficient=float(coeff)
                     ))
+                else:
+                    warnings.warn(
+                        f"Constraint '{name}' references variable '{var.name}' "
+                        f"which was not found in extracted variables. Skipping term.",
+                        UserWarning
+                    )
             
             # 2. Map Sense
             # PuLP senses: -1 (LE), 0 (EQ), 1 (GE)
@@ -131,6 +162,7 @@ class PulpAdapter(AbstractAdapter):
             ir_c = Constraint(
                 id=str(uuid.uuid4()),
                 name=name,
+                indices=[],  # PuLP doesn't have indexed constraints
                 body=LinearExpression(terms=terms, offset=0.0),
                 sense=sense,
                 rhs=rhs,
@@ -151,10 +183,16 @@ class PulpAdapter(AbstractAdapter):
         for var, coeff in obj_expr.items():
             if var.name in ir_vars:
                 terms.append(LinearTerm(
-                    variable_id=ir_vars[var.name].id,
+                    var_id=ir_vars[var.name].id,
                     coefficient=float(coeff)
                 ))
-        
+            else:
+                warnings.warn(
+                    f"Objective references variable '{var.name}' "
+                    f"which was not found in extracted variables. Skipping term.",
+                    UserWarning
+                )
+
         # PuLP Sense: 1 (Min), -1 (Max)
         sense = Sense.MIN
         if self.model.sense == -1:
@@ -186,6 +224,38 @@ class PulpAdapter(AbstractAdapter):
         if name in self._relaxed_constraints:
             self.model.constraints[name] = self._relaxed_constraints[name]
             del self._relaxed_constraints[name]
+
+    def get_constraints(self) -> Dict[str, Any]:
+        """Return a dictionary of {name: constraint_obj}"""
+        return dict(self.model.constraints)
+
+    def get_model_name(self) -> str:
+        """Returns the name of the model"""
+        return self.model.name
+
+    def get_constraint_coeffs(self, name: str) -> Dict[str, float]:
+        """Return the linear coefficients of a specific constraint"""
+        if name not in self.model.constraints:
+            return {}
+        constraint = self.model.constraints[name]
+        return {var.name: float(coeff) for var, coeff in constraint.items()}
+
+    def get_variables(self) -> List[VariableInfo]:
+        """Returns a list of variables with their bounds and types"""
+        result = []
+        for v in self.model.variables():
+            cat = TypesVarType.CONTINUOUS
+            if v.cat == pl.LpInteger:
+                cat = TypesVarType.INTEGER
+            elif v.cat == pl.LpBinary:
+                cat = TypesVarType.BINARY
+            result.append(VariableInfo(
+                name=v.name,
+                low_bound=v.lowBound if v.lowBound is not None else float("-inf"),
+                up_bound=v.upBound if v.upBound is not None else float("inf"),
+                cat=cat
+            ))
+        return result
 
     def solve(self) -> OptymaResult:
         """

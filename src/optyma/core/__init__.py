@@ -5,12 +5,15 @@ from .ir import (
     OptymaModel,
     Variable,
     Constraint,
+    SOSConstraint,
+    IndicatorConstraint,
     Objective,
     LinearExpression,
     LinearTerm,
     VarType,
     Sense,
     ConstraintSense,
+    SOSType,
     SourceInfo,
 )
 
@@ -23,12 +26,15 @@ __all__ = [
     "OptymaModel",
     "Variable",
     "Constraint",
+    "SOSConstraint",
+    "IndicatorConstraint",
     "Objective",
     "LinearExpression",
     "LinearTerm",
     "VarType",
     "Sense",
     "ConstraintSense",
+    "SOSType",
     "SourceInfo",
 ]
 

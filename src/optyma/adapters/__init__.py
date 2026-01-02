@@ -14,6 +14,12 @@ try:
 except ImportError:
     _ORTOOLS_AVAILABLE = False
 
+try:
+    from .gurobi_adapter import GurobiAdapter
+    _GUROBI_AVAILABLE = True
+except ImportError:
+    _GUROBI_AVAILABLE = False
+
 __all__ = ["PulpAdapter"]
 
 if _PYOMO_AVAILABLE:
@@ -21,4 +27,7 @@ if _PYOMO_AVAILABLE:
 
 if _ORTOOLS_AVAILABLE:
     __all__.append("OrtoolsAdapter")
+
+if _GUROBI_AVAILABLE:
+    __all__.append("GurobiAdapter")
 

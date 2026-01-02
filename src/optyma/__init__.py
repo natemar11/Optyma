@@ -12,6 +12,14 @@ try:
 except ImportError:
     _PYOMO_AVAILABLE = False
 
+# Try to import Gurobi adapter (optional dependency)
+try:
+    import gurobipy as gp
+    from .adapters.gurobi_adapter import GurobiAdapter
+    _GUROBI_AVAILABLE = True
+except ImportError:
+    _GUROBI_AVAILABLE = False
+
 # Try to import debug tools (may not exist yet)
 try:
     from .debug.hunter import ConflictHunter
@@ -24,6 +32,9 @@ __all__ = ["solve", "OptymaResult", "SolverStatus", "PulpAdapter"]
 
 if _PYOMO_AVAILABLE:
     __all__.append("PyomoAdapter")
+
+if _GUROBI_AVAILABLE:
+    __all__.append("GurobiAdapter")
 
 def solve(model, auto_debug: bool = True) -> OptymaResult:
     """
@@ -48,10 +59,16 @@ def solve(model, auto_debug: bool = True) -> OptymaResult:
     # Detect library - Pyomo
     elif _PYOMO_AVAILABLE and isinstance(model, (pyo.ConcreteModel, pyo.AbstractModel)):
         adapter = PyomoAdapter(model)
+    # Detect library - Gurobi
+    elif _GUROBI_AVAILABLE and isinstance(model, gp.Model):
+        adapter = GurobiAdapter(model)
     else:
+        supported = ["PuLP LpProblem", "Pyomo ConcreteModel/AbstractModel"]
+        if _GUROBI_AVAILABLE:
+            supported.append("Gurobi Model")
         raise NotImplementedError(
             f"Unsupported model type: {type(model)}. "
-            "Currently supports PuLP LpProblem and Pyomo ConcreteModel/AbstractModel."
+            f"Currently supports: {', '.join(supported)}."
         )
     
     result = adapter.solve()
